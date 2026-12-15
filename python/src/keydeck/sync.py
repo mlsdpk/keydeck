@@ -202,8 +202,14 @@ def _sync_locked(deck: Deck, commit: bool, settle: float, message: str, warn) ->
             index = ctx.index()
             for si, s in enumerate(data["slides"], 1):
                 slides_out.append(_slide_yaml(deck, ctx, ext, doc, si, s, index, out))
-            mirror = {"version": 1, "source": "sync", "slides": slides_out}
-            deck.yaml_path.write_text(deckyaml.dump(mirror))
+            prev = _previous_yaml(deck)
+            if prev is not None and prev.get("exact"):
+                merged, notes = merge_exact(prev, data["slides"], slides_out)
+                deck.yaml_path.write_text(deckyaml.dump(merged, mirror=False))
+                out["notes"] = notes
+            else:
+                mirror = {"version": 1, "source": "sync", "slides": slides_out}
+                deck.yaml_path.write_text(deckyaml.dump(mirror))
             out["slides"] = len(slides_out)
         else:
             skip = set(ctx.ids()) | _base_resource_names(deck)
@@ -215,6 +221,25 @@ def _sync_locked(deck: Deck, commit: bool, settle: float, message: str, warn) ->
     if commit:
         out["commit"] = commit_all(deck, message, coalesce=True, warn=warn)
     return out
+
+
+def _previous_yaml(deck: Deck) -> dict | None:
+    """deck.yaml as written (not normalized), so an unchanged deck dumps back the same."""
+    try:
+        data = deckyaml.load_roundtrip(deck.yaml_path.read_text())
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def merge_exact(prev: dict, read_slides: list[dict], plain: list[dict]) -> tuple[dict, list]:
+    """Folds an AppleScript read into an exact deck.yaml (see syncmerge)."""
+    from . import syncmerge
+
+    read = [
+        {**s, "objects": p.get("objects") or []} for s, p in zip(read_slides, plain, strict=True)
+    ]
+    return syncmerge.merge(prev, read)
 
 
 def _slide_yaml(deck, ctx, ext, doc, si, s, index, out) -> dict:

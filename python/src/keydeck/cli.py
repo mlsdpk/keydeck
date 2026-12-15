@@ -97,6 +97,27 @@ def cmd_new(args: argparse.Namespace, out: Out) -> int | None:
     out.result({"ok": True, "deck": str(deck.root)}, f"created {deck.root}")
 
 
+def cmd_import(args: argparse.Namespace, out: Out) -> int | None:
+    from .importer import import_keyx
+
+    r = import_keyx(
+        Path(args.file).expanduser(),
+        args.name,
+        Path(args.dir) if args.dir else None,
+        title=args.title,
+        skipped=args.skipped,
+        force=args.force,
+        partial=args.partial,
+        git=not args.no_git,
+        warn=lambda m: out.note(f"warning: {m}"),
+    )
+    out.result(
+        r,
+        f"imported {r['slides']} slides into {r['deck']} ({r['media']} media files, "
+        f"{r['equations']} equations)",
+    )
+
+
 def cmd_template_init(args: argparse.Namespace, out: Out) -> int | None:
     dest, written, kept, note = template_init(args.force)
     if note:
@@ -403,6 +424,22 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("name", help="folder name")
     sp.add_argument("--title", help="deck title (default: the folder name)")
     sp.add_argument("--dir", metavar="PARENT", help="parent folder (default: here)")
+    sp.add_argument("--no-git", action="store_true", help="do not create a git repository")
+
+    sp = add(sub, "import", cmd_import, "Create a deck folder from a Keynote Interchange export")
+    sp.add_argument("file", metavar="FILE.keyx", help="Keynote Interchange export")
+    sp.add_argument("name", help="folder name")
+    sp.add_argument("--dir", metavar="PARENT", help="parent folder (default: here)")
+    sp.add_argument("--title", help="deck title (default: the folder name)")
+    sp.add_argument("--skipped", metavar="LIST", help="slides to mark skipped, such as 10,15-33")
+    sp.add_argument(
+        "--force", action="store_true", help="replace an existing deck folder of that name"
+    )
+    sp.add_argument(
+        "--partial",
+        action="store_true",
+        help="leave out objects keydeck cannot import yet instead of failing",
+    )
     sp.add_argument("--no-git", action="store_true", help="do not create a git repository")
 
     tp = group("template", "Manage the template folder", "tcmd")

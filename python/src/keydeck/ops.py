@@ -635,7 +635,8 @@ def image_add(
     y: float | None = None,
     width: float | None = None,
 ) -> dict:
-    """Copies an image into images/ and places it on ``slide``."""
+    """Copies an image into images/ and places it on ``slide`` (an animated GIF as a
+    movie)."""
     if not path.is_file():
         raise KeydeckError(f"{path} not found")
     with deck_lock(deck):
@@ -650,11 +651,19 @@ def image_add(
         h = w * nh / nw
         x = (info["width"] - w) / 2 if x is None else float(x)
         y = (info["height"] - h) / 2 if y is None else float(y)
-        placed = keynote.place_image(doc, slide, local, x, y, w, h)
+        from .gif import is_animated_gif
+
+        # Keynote places an animated GIF as a looping movie, not an image.
+        movie = local.suffix.lower() == ".gif" and is_animated_gif(local.read_bytes())
+        if movie:
+            placed = keynote.place_movie(doc, slide, local, x, y, w, h)
+        else:
+            placed = keynote.place_image(doc, slide, local, x, y, w, h)
         keynote.save(doc)
         return {
             "ok": True,
             "image": str(local.relative_to(deck.root)),
+            "kind": "movie" if movie else "image",
             "slide": slide,
             "x": placed["x"],
             "y": placed["y"],
@@ -674,6 +683,8 @@ def parse_slide_spec(spec: str | None, n: int) -> list[int]:
         if not m:
             raise KeydeckError(f"bad slide list {spec!r} (e.g. 1,3-5)")
         a, b = int(m.group(1)), int(m.group(2) or m.group(1))
+        if b < a:
+            raise KeydeckError(f"bad slide range {part!r} (the first number must be smaller)")
         out += range(a, b + 1)
     bad = [k for k in out if not 1 <= k <= n]
     if bad:

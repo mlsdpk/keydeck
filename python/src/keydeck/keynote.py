@@ -521,18 +521,23 @@ on run argv
 	set doSelect to (item 13 of argv) is "1"
 	tell application id "com.apple.Keynote"
 		set s to slide sn of d
-		tell s to set img to make new image with properties {file:f}
-		set newIdx to count of images of s
-		set width of image newIdx of s to (round pw)
-		set height of image newIdx of s to (round ph)
-		if rot is not 0 then set rotation of image newIdx of s to rot
-		set position of image newIdx of s to {(round px), (round py)}
-		if op is not 100 then set opacity of image newIdx of s to op
-		set description of image newIdx of s to desc
+		-- Every scripting command is a separate undo step in Keynote. Delete the old image
+		-- first and create the new one with its geometry and description in one command,
+		-- so one Undo removes the new image and a second brings the old one back, with no
+		-- half-placed image in between.
 		if oldIdx > 0 then
 			if locked of image oldIdx of s then set locked of image oldIdx of s to false
 			delete image oldIdx of s
+		end if
+		if rot is 0 then
+			tell s to make new image with properties {file:f, width:(round pw), height:(round ph), position:{(round px), (round py)}, opacity:op, description:desc}
 			set newIdx to count of images of s
+		else
+			-- rotation set at creation moves the image, so place it in separate steps
+			tell s to make new image with properties {file:f, width:(round pw), height:(round ph), opacity:op, description:desc}
+			set newIdx to count of images of s
+			set rotation of image newIdx of s to rot
+			set position of image newIdx of s to {(round px), (round py)}
 		end if
 		set x to image newIdx of s
 		if lk then set locked of x to true
@@ -562,8 +567,9 @@ def place_image(
     locked: bool = False,
     select: bool = False,
 ) -> dict:
-    """Adds an image (on top of the z-order) and, when ``replace_index`` > 0, deletes
-    the image at that index afterwards. Geometry is rounded to integer points."""
+    """Adds an image on top of the z-order. When ``replace_index`` > 0, the image at that
+    index is deleted first, so the replacement takes two undo steps in Keynote. Geometry
+    is rounded to integer points."""
     return _json(
         _PLACE,
         _d(path),
@@ -579,6 +585,90 @@ def place_image(
         str(int(opacity)),
         "1" if locked else "0",
         "1" if select else "0",
+    )
+
+
+_PLACE_MOVIE = r"""
+on run argv
+	set d to my findDoc(item 1 of argv)
+	set sn to (item 2 of argv) as integer
+	set f to (POSIX file (item 3 of argv)) as alias
+	set px to (item 4 of argv) as real
+	set py to (item 5 of argv) as real
+	set pw to (item 6 of argv) as real
+	set ph to (item 7 of argv) as real
+	set rep to item 8 of argv
+	tell application id "com.apple.Keynote"
+		set s to slide sn of d
+		set nMovies to count of movies of s
+		set nImages to count of images of s
+		try
+			tell s to make new movie with properties {file:f}
+		on error
+			-- Keynote turns an animated GIF placed as an image into a movie
+			try
+				tell s to make new image with properties {file:f}
+			end try
+		end try
+		set newIdx to count of movies of s
+		if newIdx is not nMovies + 1 then
+			-- leave the slide as it was: remove whatever was added
+			repeat while (count of images of s) > nImages
+				delete image (count of images of s) of s
+			end repeat
+			repeat while (count of movies of s) > nMovies
+				delete movie (count of movies of s) of s
+			end repeat
+			error "Keynote did not place the file as a movie" number 1010
+		end if
+		set x to movie newIdx of s
+		try
+			set width of x to (round pw)
+			set height of x to (round ph)
+			set position of x to {(round px), (round py)}
+			if rep is "loop" then
+				set repetition method of x to loop
+			else if rep is "loop back and forth" then
+				set repetition method of x to loop back and forth
+			else
+				set repetition method of x to none
+			end if
+			set pp to position of x
+			return my toJSON({|slide|:sn, |index|:newIdx, |x|:(item 1 of pp), |y|:(item 2 of pp), |w|:(width of x), |h|:(height of x)})
+		on error errMsg number errNum
+			delete movie newIdx of s
+			error errMsg number errNum
+		end try
+	end tell
+end run
+"""
+
+
+def place_movie(
+    path: Path | str,
+    slide: int,
+    file: Path,
+    x: float,
+    y: float,
+    w: float,
+    h: float,
+    loop: str = "loop",
+) -> dict:
+    """Adds a movie or animated GIF (on top of the z-order). ``loop`` is ``none``,
+    ``loop`` or ``loop back and forth``. Geometry is rounded to integer points. A
+    failed placement removes what Keynote added before it raises."""
+    if loop not in ("none", "loop", "loop back and forth"):
+        raise ValueError(f"loop must be none, loop or loop back and forth, not {loop!r}")
+    return _json(
+        _PLACE_MOVIE,
+        _d(path),
+        str(slide),
+        str(Path(file).resolve()),
+        f"{x:.3f}",
+        f"{y:.3f}",
+        f"{w:.3f}",
+        f"{h:.3f}",
+        loop,
     )
 
 

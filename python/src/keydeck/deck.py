@@ -92,13 +92,19 @@ BASE_NOTE = (
 )
 
 
+def _size(v) -> int | float:
+    """A slide dimension: an int when whole, else the float (never truncated)."""
+    f = float(v)
+    return int(f) if f.is_integer() else f
+
+
 @dataclass
 class Config:
     title: str = ""
     theme: str = "White"
     base: str = ""
-    width: int = 1920
-    height: int = 1080
+    width: int | float = 1920
+    height: int | float = 1080
     eq_size: float = 40
     eq_color: str = ""
     eq_mode: str = "display"
@@ -120,8 +126,8 @@ class Config:
             title=str(d.get("title", "")),
             theme=str(d.get("theme", "White")),
             base=str(d.get("base", "")),
-            width=int(d.get("width", 1920)),
-            height=int(d.get("height", 1080)),
+            width=_size(d.get("width", 1920)),
+            height=_size(d.get("height", 1080)),
             eq_size=float(e.get("size", 40)),
             eq_color=str(e.get("color", "")),
             eq_mode=str(e.get("mode", "display")),
@@ -330,6 +336,17 @@ def registry() -> list[str]:
     except (OSError, ValueError):
         return []
     return [str(x) for x in data if isinstance(x, str)]
+
+
+def unregister(root: Path) -> None:
+    s = str(root.resolve())
+    decks = [d for d in registry() if d != s]
+    p = registry_path()
+    if not p.exists():
+        return
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(decks, indent=2) + "\n")
+    tmp.replace(p)
 
 
 def register(root: Path) -> None:
