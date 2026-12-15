@@ -371,7 +371,7 @@ def test_build_errors(deck):
     with pytest.raises(KeydeckError, match="no title placeholder"):
         build.build_keyx(deck, data, deck.scratch / "x.keyx")
     (deck.root / ".keydeck" / "base.keyx").unlink()
-    with pytest.raises(KeydeckError, match="Keynote Interchange"):
+    with pytest.raises(KeydeckError, match="Keynote X"):
         build.build_keyx(
             deck, deckyaml.validate({"slides": [{"layout": "Title"}]}), deck.scratch / "x.keyx"
         )

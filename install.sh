@@ -80,8 +80,9 @@ fi
 if ((skill)); then
   if [[ -d "$HOME/.claude" ]]; then
     step "Installing the Claude Code skill"
-    mkdir -p "$HOME/.claude/skills/keydeck"
-    cp "$root/skills/keydeck/SKILL.md" "$HOME/.claude/skills/keydeck/SKILL.md"
+    mkdir -p "$HOME/.claude/skills"
+    rm -rf "$HOME/.claude/skills/keydeck"
+    cp -R "$root/skills/keydeck" "$HOME/.claude/skills/keydeck"
   else
     printf '%sNo ~/.claude folder, skipping the Claude Code skill.%s\n' "$dim" "$reset"
   fi
@@ -106,7 +107,7 @@ if [[ ":$user_path:" != *":$HOME/.local/bin:"* ]]; then
   printf '  %d. Add ~/.local/bin to your PATH by running  uv tool update-shell  and open a new terminal.\n' $((n++))
 fi
 if keydeck doctor --json 2>/dev/null | grep -q '"name": "template", "status": "warn"'; then
-  printf '  %d. Export the Keynote theme for new decks. In Keynote 16, choose\n     File > Export To > Keynote Interchange, then run\n     keydeck template set-base ~/Downloads/MyTheme.keyx\n' $((n++))
+  printf '  %d. Export the Keynote theme for new decks. In Keynote 16, choose\n     File > Export To > Keynote X, then run\n     keydeck template set-base ~/Downloads/MyTheme.keyx\n' $((n++))
 fi
 if ((app)); then
   printf '  %d. Start TeXKey with  open ~/Applications/TeXKey.app  and allow it to control Keynote.\n' $((n++))

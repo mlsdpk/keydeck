@@ -89,7 +89,7 @@ def cache_dir() -> Path:
 
 BASE_NOTE = (
     "note: {path} is Apple's Tidal sample theme; export your own theme from Keynote 16 "
-    "(File > Export To > Keynote Interchange) and run `keydeck template set-base FILE.keyx`"
+    "(File > Export To > Keynote X) and run `keydeck template set-base FILE.keyx`"
 )
 
 

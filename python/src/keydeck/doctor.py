@@ -125,7 +125,7 @@ def check_template() -> Check:
             "template",
             "warn",
             f"{base} is Apple's Tidal sample theme",
-            "export your theme (File > Export To > Keynote Interchange) and run "
+            "export your theme (File > Export To > Keynote X) and run "
             "keydeck template set-base FILE.keyx",
         )
     return Check("template", "ok", str(base))

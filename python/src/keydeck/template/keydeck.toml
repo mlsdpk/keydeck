@@ -2,7 +2,7 @@
 title = "{{title}}"
 theme = "White"              # informational; the theme comes from base
 base = ".keydeck/base.keyx"  # .keyx exported from Keynote 16 (File > Export To >
-                             # Keynote Interchange); its slides are dropped on build
+                             # Keynote X); its slides are dropped on build
 width = 1920
 height = 1080
 

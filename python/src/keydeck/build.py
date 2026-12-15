@@ -45,7 +45,7 @@ from .equations import EqContext
 
 EXPORT_STEPS = (
     "In Keynote 16, open (or create) a presentation with your theme, then "
-    "File > Export To > Keynote Interchange, and run "
+    "File > Export To > Keynote X, and run "
     "`keydeck template set-base FILE.keyx` (or point keydeck.toml [deck] base at it)."
 )
 

@@ -456,8 +456,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--dir", metavar="PARENT", help="parent folder (default: here)")
     sp.add_argument("--no-git", action="store_true", help="do not create a git repository")
 
-    sp = add(sub, "import", cmd_import, "Create a deck folder from a Keynote Interchange export")
-    sp.add_argument("file", metavar="FILE.keyx", help="Keynote Interchange export")
+    sp = add(sub, "import", cmd_import, "Create a deck folder from a Keynote X export")
+    sp.add_argument("file", metavar="FILE.keyx", help="Keynote X export (.keyx)")
     sp.add_argument("name", help="folder name")
     sp.add_argument("--dir", metavar="PARENT", help="parent folder (default: here)")
     sp.add_argument("--title", help="deck title (default: the folder name)")
@@ -476,7 +476,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp = add(tp, "init", cmd_template_init, "Create missing template files")
     sp.add_argument("--force", action="store_true", help="overwrite existing files")
     sp = add(tp, "set-base", cmd_template_set_base, "Use an exported .keyx as the base theme")
-    sp.add_argument("file", metavar="FILE.keyx", help="Keynote Interchange export")
+    sp.add_argument("file", metavar="FILE.keyx", help="Keynote X export (.keyx)")
     add(tp, "path", cmd_template_path, "Print the template folder")
 
     add(sub, "list", cmd_list, "List the decks TeXKey watches")
