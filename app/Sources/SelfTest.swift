@@ -59,6 +59,8 @@ enum SelfTest {
         try? FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
         if env["TEXKEY_LOG"] == nil { setenv("TEXKEY_LOG", scratch.appendingPathComponent("texkey.log").path, 1) }
         setenv("FAKE_KEYDECK_DIR", scratch.appendingPathComponent("fake").path, 1)
+        // never the user's registry, whatever the keydeck behind the client does
+        setenv("KEYDECK_CONFIG_DIR", scratch.appendingPathComponent("config").path, 1)
         _ = NSApplication.shared
 
         testPure()
@@ -157,6 +159,40 @@ enum SelfTest {
         check("hidden main menu has edit actions",
               actions.isSuperset(of: ["undo:", "redo:", "cut:", "copy:", "paste:", "selectAll:"]), "\(actions)")
 
+        // A new equation goes into the document the editor was opened on.
+        let selNew: JSON = ["ok": true, "kind": "none", "deck": NSNull(), "body": "",
+                            "target": ["new": true, "doc_id": "D1", "document": "/x/deck.key"]]
+        let st3 = EditorState(selection: selNew, palette: [:])
+        let t3 = st3.applyArgs["target"] as? JSON
+        check("kind none passes its new-equation target", st3.isNew && (t3?["new"] as? Bool) == true
+              && (t3?["doc_id"] as? String) == "D1", "\(String(describing: t3))")
+
+        var st4 = EditorState(selection: selEq.merging(["previous": ["body": "y", "size": 30, "color": "", "mode": "inline"]]) { $1 },
+                              palette: [:])
+        check("previous version loads into the fields", st4.loadPrevious() && st4.body == "y" && st4.size == 30
+              && st4.mode == "inline" && st4.id == "eq-a", "\(st4)")
+        var st5 = st
+        check("no previous version", !st5.loadPrevious() && st5.body == "x")
+        var st6 = st4
+        let saved = st6.fields
+        st6.body = "typed"
+        st6.size = 55
+        st6.fields = saved
+        check("revert undo restores every field", st6.fields == saved && st6.body == saved.body && st6.size == saved.size)
+        st5.becomeNew()
+        let t5 = st5.applyArgs["target"] as? JSON
+        check("gone equation: next apply inserts a new one", st5.isNew && st5.id == nil
+              && (t5?["new"] as? Bool) == true && st5.applyArgs["id"] is NSNull, "\(st5.applyArgs)")
+        let logLine = EditorState.applyErrorLog(["ok": false, "error": "The equation changed",
+                                                 "detail": ["slide": 2, "index": 1]])
+        check("apply errors log keydeck's detail", logLine.contains("The equation changed")
+              && logLine.contains("\"index\":1") && logLine.contains("\"slide\":2"), logLine)
+        check("apply errors without detail", EditorState.applyErrorLog(["ok": false, "error": "x"]) == "apply: error x")
+        check("not an equation: keydeck's reason is shown",
+              EditorState.otherMessage(["kind": "other", "message": "No source for eq-1."]) == "No source for eq-1.")
+        check("not an equation: generic hint without a reason",
+              EditorState.otherMessage(["kind": "other", "message": NSNull()]).hasPrefix("Select a single TeXKey equation"))
+
         let p = PaletteEntry.parse(["palette": [["name": "accent", "hex": "#1F6FB2"], ["bad": 1]]])
         check("palette parse", p == [PaletteEntry(name: "accent", hex: "#1F6FB2")])
     }
@@ -213,6 +249,11 @@ enum SelfTest {
         applyArgs["target"] = ["slide": 3, "index": 0, "x": 200, "y": 400, "sha": "1a2b3c4d"]
         let ap = call(client, "apply", applyArgs)
         check("serve apply", ap?.ok == true, "\(String(describing: ap))")
+        let fakeSel = call(client, "selection")
+        let selState = EditorState(selection: fakeSel ?? [:], palette: [:])
+        check("selection target and previous version reach the editor",
+              (selState.target as? JSON)?["doc_id"] as? String == "FAKE-DOC" && selState.previous != nil,
+              "\(String(describing: fakeSel))")
 
         // One-shot timeout.
         let t0 = Date()
@@ -269,6 +310,12 @@ enum SelfTest {
         let lines = (try? String(contentsOf: syncLog, encoding: .utf8))?.split(separator: "\n") ?? []
         check("deck.key change runs one debounced sync", finished == [deck.path] && lines.count == 1,
               "finished \(finished), sync log \(lines)")
+
+        var forgot: Bool?
+        w.forget(deck.path) { ok, _ in forgot = ok }
+        wait(10) { forgot != nil }
+        wait(5) { w.decks.isEmpty }
+        check("stop watching removes the deck", forgot == true && w.decks.isEmpty, "\(w.decks)")
         w.stop()
     }
 }

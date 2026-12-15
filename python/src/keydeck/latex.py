@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -115,6 +117,36 @@ def parse_description(desc: str | None) -> Tag | None:
     if not m:
         return None
     return Tag(id=m.group(1), sha=m.group(2), source=rest)
+
+
+# The file an equation image is placed from is named after its id and version, and
+# Keynote reports that name as the image's ``file name``, keeps it through save and
+# reopen, and carries it with copies. Keynote records every property of a new image as
+# its own undo step, so Undo can leave an image without its description; the file name
+# still says which equation and version it shows. Keynote stores identical image data
+# once and reports the first name for it, so the PDF bytes carry the id and source
+# (/TexkeyID, /TexkeySource), which makes them differ between versions and ids.
+EQ_FILE_SUFFIX = ".texkey.pdf"
+# "<id>.<sha>.texkey 2.pdf": a second copy in one build (unique_filename)
+EQ_FILE_RE = re.compile(r"^([a-z0-9][a-z0-9-]*)\.([0-9a-f]{8})\.texkey(?: \d+)?\.pdf$")
+
+
+def eq_file_name(eq_id: str, sha: str) -> str:
+    return f"{eq_id}.{sha}{EQ_FILE_SUFFIX}"
+
+
+def parse_eq_file_name(name: str | None) -> tuple[str, str] | None:
+    """(id, sha) from a file name made by eq_file_name, else None."""
+    m = EQ_FILE_RE.match(name or "")
+    return (m.group(1), m.group(2)) if m else None
+
+
+def tag_line(desc: str | None) -> str:
+    """The first line of an equation description ("" for other descriptions)."""
+    if not desc:
+        return ""
+    first = normalize(desc).partition("\n")[0]
+    return first if first.startswith(TAG_PREFIX) else ""
 
 
 @dataclass
@@ -326,7 +358,7 @@ def compile_equation(
 def write_pdf_meta(pdf: Path, meta: dict[str, str]) -> None:
     w = PdfWriter(clone_from=str(pdf))
     w.add_metadata(meta)
-    tmp = pdf.with_suffix(".tmp.pdf")
+    tmp = pdf.with_name(f".{pdf.name}.{os.getpid()}-{threading.get_ident()}.tmp.pdf")
     with open(tmp, "wb") as f:
         w.write(f)
     tmp.replace(pdf)
@@ -381,6 +413,10 @@ class GeometryCache:
     def put(self, sha: str, comp: Compiled) -> None:
         self.data[sha] = {"width": comp.width, "height": comp.height, "depth": comp.depth}
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self.data, indent=1, sort_keys=True))
-        tmp.replace(self.path)
+        # the preview and apply workers of `keydeck serve` both write here
+        tmp = self.path.with_name(f".{self.path.name}.{os.getpid()}-{threading.get_ident()}.tmp")
+        try:
+            tmp.write_text(json.dumps(self.data, indent=1, sort_keys=True))
+            tmp.replace(self.path)
+        finally:
+            tmp.unlink(missing_ok=True)

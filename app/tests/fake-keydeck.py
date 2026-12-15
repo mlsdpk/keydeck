@@ -2,14 +2,14 @@
 """Fake `keydeck` CLI for testing TeXKey without Keynote.
 
 Implements `serve` with canned responses and the one-shot commands the app uses
-(`list --json`, `sync --deck DIR`, `eq palette|selection|preview|apply --json`).
+(`list --json`, `forget DIR`, `sync --deck DIR`, `eq palette|selection|preview|apply --json`).
 `preview` runs the real pdflatex so the editor shows a real PDF. `__exit` (serve)
 and `sleep N` (one-shot) are hooks for TeXKey --selftest.
 
 Environment:
   FAKE_KEYDECK_SELECTION  equation (default) | none | other | error | permission
   FAKE_KEYDECK_BODY       body returned by `selection` (default: a Fourier series)
-  FAKE_KEYDECK_APPLY      ok (default) | error
+  FAKE_KEYDECK_APPLY      ok (default) | error | gone
   FAKE_KEYDECK_DECKS      os.pathsep-separated deck dirs for `list --json`
   FAKE_KEYDECK_SYNC_LOG   file that `sync` appends "DIR" lines to
   FAKE_KEYDECK_PDFLATEX   pdflatex to run (default: pdflatex on PATH)
@@ -64,13 +64,20 @@ def selection(req):
         base.update({"kind": "other", "id": None})
         return base
     if mode == "none":
-        base.update({"kind": "none", "id": None, "body": "", "duplicates": 0})
+        base.update({"kind": "none", "id": None, "body": "", "duplicates": 0,
+                     "target": {"new": True, "doc_id": "FAKE-DOC", "document": base["document"]}})
         base.update(DEFAULTS)
         return base
     base.update({"kind": "equation", "id": "eq-main",
                  "body": os.environ.get("FAKE_KEYDECK_BODY", EQ_BODY), "size": 40,
                  "color": "accent", "mode": "display", "duplicates": 1, "stale": False,
-                 "target": {"slide": 3, "index": 0, "x": 200, "y": 400, "sha": "1a2b3c4d"}})
+                 "previous": {"body": "x^2", "size": 40, "color": "", "mode": "display",
+                              "sha": "0a0b0c0d"},
+                 "message": None,
+                 "target": {"doc_id": "FAKE-DOC", "document": base["document"], "slide": 3,
+                            "index": 1, "file": "eq-main.1a2b3c4d.texkey.pdf",
+                            "tag": "texkey:eq-main sha=1a2b3c4d", "id": "eq-main",
+                            "sha": "1a2b3c4d", "x": 200, "y": 400}})
     return base
 
 
@@ -142,7 +149,10 @@ def preview(req):
 def apply(req):
     time.sleep(0.3)
     if os.environ.get("FAKE_KEYDECK_APPLY", "ok") == "error":
-        return {"ok": False, "error": "selection changed"}
+        return {"ok": False, "error": "The equation changed in Keynote", "detail": {"code": 1011}}
+    if os.environ.get("FAKE_KEYDECK_APPLY") == "gone":
+        return {"ok": False, "gone": True, "error": "eq-main is no longer in the document",
+                "detail": {"id": "eq-main", "slide": 3}}
     target = req.get("target")
     if target != "new" and not isinstance(target, dict) and target != "selection":
         return {"ok": False, "error": "bad target: %r" % (target,)}
@@ -198,9 +208,22 @@ def main(argv):
     if argv[0] == "sleep":  # test hook for one-shot timeouts
         time.sleep(float(argv[1]))
         return 0
+    if argv[0] == "forget":
+        with open(os.path.join(_ensure(STATE_DIR), "forgotten"), "a") as f:
+            for d in argv[1:]:
+                if not d.startswith("--"):
+                    f.write(d + "\n")
+        print("no longer watching %s" % " ".join(argv[1:]))
+        return 0
     if argv[0] == "list":
         env = os.environ.get("FAKE_KEYDECK_DECKS")
         decks = [d for d in env.split(os.pathsep) if d] if env is not None else [_ensure(DECK_DIR)]
+        try:
+            with open(os.path.join(STATE_DIR, "forgotten")) as f:
+                gone = set(f.read().split("\n"))
+        except OSError:
+            gone = set()
+        decks = [d for d in decks if d not in gone]
         if "--json" in argv:
             print(json.dumps({"ok": True, "decks": [
                 {"path": d, "title": os.path.basename(d.rstrip("/"))} for d in decks]}))

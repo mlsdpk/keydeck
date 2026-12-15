@@ -90,6 +90,9 @@ class DecodeCtx:
     index: StyleIndex
     media: Callable[[dict, str], str]  # (resource JSON, "images"|"media") -> deck path
     equation: Callable[[str, str, dict], dict | None] | None = None  # (id, source, payload)
+    # (description, file name) -> (id, source) of an equation image, also one without
+    # its description (equations.identify); None uses the description alone
+    identify: Callable[[str | None, str | None], tuple[str, str] | None] | None = None
     palette: dict[str, str] = field(default_factory=dict)
 
     def decode_inline(self, cj: dict) -> dict:

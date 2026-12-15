@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import time
 import tomllib
 from collections.abc import Callable
@@ -278,9 +279,10 @@ def template_init(force: bool = False) -> tuple[Path, list[str], list[str], str 
 
 
 def new_deck(
-    name: str, title: str | None, parent: Path | None, git: bool = True
+    name: str, title: str | None, parent: Path | None, git: bool = True, watch: bool = True
 ) -> tuple[Deck, str | None]:
-    """Creates a deck folder from the template; returns the deck and a base-theme note."""
+    """Creates a deck folder from the template; returns the deck and a base-theme note.
+    With ``watch``, adds it to the decks TeXKey watches (register)."""
     root = ((parent or Path.cwd()) / name).resolve()
     if root.exists() and any(root.iterdir()):
         raise KeydeckError(f"{root} already exists and is not empty")
@@ -320,7 +322,11 @@ def new_deck(
         git_run(root, "init", "-q", "-b", "main")
         git_run(root, "add", "-A")
         git_run(root, "commit", "-q", "-m", "chore: create deck")
-    register(root)
+    if watch:
+        try:
+            register(root)
+        except OSError as e:  # the deck exists: a registry that cannot be written is not fatal
+            print(f"keydeck: could not add {root} to {registry_path()}: {e}", file=sys.stderr)
     return deck, note
 
 
@@ -328,37 +334,178 @@ def registry_path() -> Path:
     return config_dir() / "decks.json"
 
 
-def registry() -> list[str]:
-    """Paths of every deck created on this machine."""
-    p = registry_path()
+def _default_registry() -> Path:
+    return Path("~/.config/keydeck/decks.json").expanduser()
+
+
+def _guard_registry_write() -> None:
+    """Tests must never write the user's registry (TeXKey watches every deck in it)."""
+    if "PYTEST_CURRENT_TEST" not in os.environ:
+        return
+    p, real = registry_path(), _default_registry()
+    if p.resolve() == real.resolve() or os.path.realpath(p) == os.path.realpath(real):
+        raise RuntimeError(
+            f"a test tried to write the real deck registry {real}; set KEYDECK_CONFIG_DIR"
+        )
+
+
+def _temp_roots() -> list[str]:
+    import tempfile
+
+    roots = {"/tmp", "/private/tmp", "/var/folders", "/private/var/folders"}
+    roots.add(os.path.realpath(tempfile.gettempdir()))
+    for var in ("TMPDIR", "KEYDECK_TEST_DIR"):
+        if os.environ.get(var):
+            roots.add(os.path.realpath(os.environ[var]))
+    return sorted(roots)
+
+
+def is_temporary(root: Path | str) -> bool:
+    """Whether ``root`` is in a temporary or scratch folder (/tmp, $TMPDIR,
+    /var/folders, KEYDECK_TEST_DIR)."""
+    r = os.path.realpath(str(root))
+    return any(r == t or r.startswith(t.rstrip("/") + "/") for t in _temp_roots())
+
+
+def _gone(path: str) -> bool:
+    """The deck folder is definitively gone: the folder itself no longer exists while
+    the folder that held it does. A missing keydeck.toml (a git checkout in progress),
+    a renamed or missing parent folder, or a volume that is not mounted is not proof,
+    so those decks are kept."""
+    if os.path.isdir(path):
+        return False
+    parts = Path(path).parts
+    if len(parts) > 2 and parts[1] == "Volumes" and not os.path.ismount(os.path.join(*parts[:3])):
+        return False
+    return os.path.isdir(os.path.dirname(path.rstrip("/")))
+
+
+def _missing(path: str) -> bool:
+    """The deck is not there now: no folder or no keydeck.toml (for `forget --missing`,
+    which the user asks for; volumes that are not mounted are still kept)."""
+    if os.path.isfile(os.path.join(path, CONFIG_NAME)):
+        return False
+    parts = Path(path).parts
+    return not (
+        len(parts) > 2 and parts[1] == "Volumes" and not os.path.ismount(os.path.join(*parts[:3]))
+    )
+
+
+def _read_registry() -> list[str]:
     try:
-        data = json.loads(p.read_text())
+        data = json.loads(registry_path().read_text())
     except (OSError, ValueError):
+        return []
+    if not isinstance(data, list):
         return []
     return [str(x) for x in data if isinstance(x, str)]
 
 
-def unregister(root: Path) -> None:
-    s = str(root.resolve())
-    decks = [d for d in registry() if d != s]
-    p = registry_path()
-    if not p.exists():
-        return
-    tmp = p.with_suffix(".tmp")
-    tmp.write_text(json.dumps(decks, indent=2) + "\n")
-    tmp.replace(p)
-
-
-def register(root: Path) -> None:
-    decks = registry()
-    s = str(root.resolve())
-    if s not in decks:
-        decks.append(s)
+def _write_registry(decks: list[str]) -> None:
+    _guard_registry_write()
     p = registry_path()
     p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(".tmp")
-    tmp.write_text(json.dumps(decks, indent=2) + "\n")
-    tmp.replace(p)
+    tmp = p.with_name(f".{p.name}.{os.getpid()}.tmp")
+    try:
+        tmp.write_text(json.dumps(decks, indent=2) + "\n")
+        tmp.replace(p)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+@contextlib.contextmanager
+def file_lock(path: Path):
+    """An exclusive flock on ``path`` + ".lock", for read-modify-write of a small JSON
+    file. Where the file system has no locks (some SMB and NFS mounts), it goes on
+    without one; the writes themselves stay atomic. Not reentrant."""
+    fd = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(path.with_name(path.name + ".lock"), os.O_RDWR | os.O_CREAT, 0o644)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+    except OSError:
+        if fd is not None:
+            os.close(fd)
+        fd = None
+    try:
+        yield
+    finally:
+        if fd is not None:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            finally:
+                os.close(fd)
+
+
+def registry_lock():
+    """Serialises changes to the registry between keydeck processes."""
+    return file_lock(registry_path())
+
+
+def _update_registry(change) -> tuple[list[str], list[str]]:
+    """Applies ``change`` (list -> new list) under the lock, dropping folders that are
+    definitively gone. Writes only when the list changes. Returns (before, after)."""
+    _guard_registry_write()
+    with registry_lock():
+        before = _read_registry()
+        after = [d for d in change(list(before)) if not _gone(d)]
+        if after != before:
+            _write_registry(after)
+        return before, after
+
+
+def registry(prune: bool = True) -> list[str]:
+    """Paths of the decks TeXKey watches. Reading never writes the file; with
+    ``prune``, folders that are definitively gone are left out of the answer (they
+    are dropped from the file at the next change)."""
+    decks = _read_registry()
+    return [d for d in decks if not _gone(d)] if prune else decks
+
+
+def unregister(root: Path | str) -> bool:
+    """Removes a deck from the registry (the folder is kept). True when it was listed."""
+    s = str(Path(root).expanduser().resolve())
+    raw = str(Path(root).expanduser())
+    listed = []
+
+    def drop(decks):
+        keep = [d for d in decks if d not in (s, raw) and os.path.realpath(d) != s]
+        listed.append(len(keep) != len(decks))
+        return keep
+
+    _update_registry(drop)
+    return listed[0]
+
+
+def forget_where(test) -> list[str]:
+    """Removes every listed deck for which ``test(path)`` holds; returns them."""
+    removed: list[str] = []
+
+    def drop(decks):
+        removed.extend(d for d in decks if test(d))
+        return [d for d in decks if d not in removed]
+
+    _update_registry(drop)
+    return removed
+
+
+def forget_missing() -> list[str]:
+    return forget_where(lambda d: _gone(d) or _missing(d))
+
+
+def forget_temporary() -> list[str]:
+    return forget_where(is_temporary)
+
+
+def register(root: Path, force: bool = False) -> bool:
+    """Adds a deck to the registry. Decks in temporary folders are left out unless
+    ``force`` or KEYDECK_REGISTER_TEMP=1: they are test and scratch decks, and TeXKey
+    would watch them. Returns whether the deck is listed now."""
+    s = str(root.resolve())
+    if not force and os.environ.get("KEYDECK_REGISTER_TEMP") != "1" and is_temporary(s):
+        return False
+    _update_registry(lambda decks: decks if s in decks else [*decks, s])
+    return True
 
 
 @contextlib.contextmanager
@@ -416,6 +563,10 @@ def _head_is_amendable_sync(root: Path, now: float | None = None) -> bool:
     return not (remote.returncode != 0 or remote.stdout.strip())
 
 
+# keydeck's lock files and half-written temporary files: never committed
+SCRATCH_GLOBS = ("**/*.lock", "**/.*.tmp", "**/.*.tmp.pdf")
+
+
 def commit_all(
     deck: Deck,
     message: str,
@@ -443,9 +594,23 @@ def commit_all(
                     f"deck.key is {size_mb:.0f} MB (> max_key_mb "
                     f"{deck.config.max_key_mb:g}); not staged"
                 )
-    git_run(root, "add", "-A", "--", ".", *[f":(exclude){e}" for e in exclude])
+    specs = [f":(exclude){e}" for e in exclude]
+    specs += [f":(exclude,glob){g}" for g in SCRATCH_GLOBS]
+    git_run(root, "add", "-A", "--", ".", *specs)
     if exclude:
         git_run(root, "reset", "-q", "--", *exclude, check=False)
+    # lock and temp files that an older keydeck committed: stop tracking them
+    git_run(
+        root,
+        "rm",
+        "-r",
+        "-q",
+        "--cached",
+        "--ignore-unmatch",
+        "--",
+        *[f":(glob){g}" for g in SCRATCH_GLOBS],
+        check=False,
+    )
     st = git_run(root, "diff", "--cached", "--name-only")
     if not st.stdout.strip():
         return None

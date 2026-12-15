@@ -13,9 +13,11 @@ from .deck import (
     Deck,
     KeydeckError,
     new_deck,
+    register,
     registry,
     resolve_deck,
     template_init,
+    unregister,
     user_template_dir,
 )
 
@@ -155,13 +157,41 @@ def cmd_list(args: argparse.Namespace, out: Out) -> int | None:
     decks = []
     for path in registry():
         title = ""
-        # A moved or deleted deck stays listed, without a title.
+        # registry() leaves out deleted decks; an unreadable keydeck.toml leaves no title
         with contextlib.suppress(KeydeckError):
             title = Deck.load(Path(path)).config.title
         decks.append({"path": path, "title": title})
     out.result(
         {"ok": True, "decks": decks},
         "\n".join(f"{d['path']}\t{d['title']}" for d in decks) or "(no decks)",
+    )
+
+
+def cmd_watch(args: argparse.Namespace, out: Out) -> int | None:
+    deck = resolve_deck(args.dir)
+    register(deck.root, force=True)
+    out.result({"ok": True, "deck": str(deck.root)}, f"watching {deck.root}")
+
+
+def cmd_forget(args: argparse.Namespace, out: Out) -> int | None:
+    from .deck import forget_missing, forget_temporary
+
+    if not (args.dirs or args.missing or args.temp):
+        raise KeydeckError("name a deck folder, or use --missing or --temp")
+    removed = []
+    for d in args.dirs:
+        p = Path(d).expanduser()
+        if unregister(p):
+            removed.append(str(p.resolve()))
+        elif not (args.missing or args.temp):
+            raise KeydeckError(f"{d} is not a watched deck (see keydeck list)")
+    if args.missing:
+        removed += forget_missing()
+    if args.temp:
+        removed += forget_temporary()
+    out.result(
+        {"ok": True, "removed": removed},
+        "\n".join(f"no longer watching {r}" for r in removed) or "nothing to remove",
     )
 
 
@@ -449,7 +479,19 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("file", metavar="FILE.keyx", help="Keynote Interchange export")
     add(tp, "path", cmd_template_path, "Print the template folder")
 
-    add(sub, "list", cmd_list, "List known decks")
+    add(sub, "list", cmd_list, "List the decks TeXKey watches")
+    sp = add(sub, "watch", cmd_watch, "Add a deck to the decks TeXKey watches")
+    sp.add_argument("dir", metavar="DIR", help="deck folder")
+    sp = add(sub, "forget", cmd_forget, "Stop watching decks (their folders are kept)")
+    sp.add_argument("dirs", nargs="*", metavar="DIR", help="deck folders")
+    sp.add_argument(
+        "--missing",
+        action="store_true",
+        help="also drop decks whose folder or keydeck.toml no longer exists",
+    )
+    sp.add_argument(
+        "--temp", action="store_true", help="also drop decks in temporary folders (tests, scratch)"
+    )
     add(sub, "status", cmd_status, "Summarize a deck, including the theme's layouts")
     sp = add(sub, "build", cmd_build, "Build deck.key from deck.yaml and open it in Keynote")
     sp.add_argument(

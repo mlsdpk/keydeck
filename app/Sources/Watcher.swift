@@ -16,6 +16,8 @@ final class Watcher {
     private var pendingWork: [String: DispatchWorkItem] = [:]
     private var running: Set<String> = []
     private var rerun: Set<String> = []
+    /// Missing deck folders already logged, so the minute refresh does not repeat them.
+    private var reportedMissing: Set<String> = []
 
     var onDecksChanged: (() -> Void)?
     var onSyncFinished: ((String, KeydeckClient.Result) -> Void)?
@@ -78,8 +80,10 @@ final class Watcher {
             var isDir: ObjCBool = false
             if fm.fileExists(atPath: d, isDirectory: &isDir), isDir.boolValue {
                 watched[Watcher.realpath(d)] = d
-            } else {
-                Log.write("watcher: deck dir missing: \(d)")
+                reportedMissing.remove(d)
+            } else if reportedMissing.insert(d).inserted {
+                // keydeck list drops deleted decks; this covers an unmounted volume
+                Log.write("watcher: deck folder not found, not watching it: \(d)")
             }
         }
         guard !watched.isEmpty else { return }
@@ -140,7 +144,27 @@ final class Watcher {
         DispatchQueue.main.asyncAfter(deadline: .now() + debounce, execute: work)
     }
 
+    /// Stops watching a deck: `keydeck forget DIR` removes it from the registry (the
+    /// folder is kept).
+    func forget(_ deck: String, completion: ((Bool, String) -> Void)? = nil) {
+        client.runOnce(["forget", deck], timeout: 30) { [weak self] r in
+            let out = (r.stdout + r.stderr).trimmingCharacters(in: .whitespacesAndNewlines)
+            Log.write("watcher: keydeck forget \(deck) finished with status \(r.status)\(out.isEmpty ? "" : ": " + out)")
+            if r.status == 0, let self {
+                self.pendingWork[deck]?.cancel()
+                self.pendingWork[deck] = nil
+                self.setDecks(self.decks.filter { $0 != deck })
+            }
+            completion?(r.status == 0, out)
+            self?.refresh()
+        }
+    }
+
     func sync(_ deck: String) {
+        guard FileManager.default.fileExists(atPath: deck) else {
+            Log.write("sync: skipped, deck folder not found: \(deck)")
+            return
+        }
         if running.contains(deck) {
             rerun.insert(deck)
             return

@@ -126,11 +126,15 @@ def test_selection_apply_keeps_left_edge_and_baseline(built):
     assert after["x"] == before["x"]
     assert abs(after["y"] + after["h"] - d1 * 4 - base0) <= 1.0  # integer geometry
     assert after["h"] != before["h"]
-    # the same (now stale) target is refused
-    r2 = json.loads(cli("eq", "apply", "--json", stdin=json.dumps(req)).stdout)
-    assert r2["ok"] is False and r2["error"] == "selection changed"
+    # The editor's target is now out of date (the image was replaced). Apply finds the
+    # equation again by its id on the slide and replaces it once more.
+    r2 = json.loads(cli("eq", "apply", "--json", stdin=json.dumps(dict(req, body="y"))).stdout)
+    assert r2 == {"ok": True, "id": "eq-main", "slide": 3, "replaced": True}
+    imgs = keynote.read_document(doc)["slides"][2]["images"]
+    assert len(imgs) == 1 and latex.parse_description(imgs[0]["desc"]).source.endswith("y\n")
+    assert latex.parse_eq_file_name(imgs[0]["file"])[0] == "eq-main"
     # apply does not save; sync later records the file + index
-    assert "sum" in (deck.eq_dir / "eq-main.tex").read_text()
+    assert (deck.eq_dir / "eq-main.tex").read_text().endswith("\ny\n")
 
 
 def test_new_equation_and_copy_on_write(built):

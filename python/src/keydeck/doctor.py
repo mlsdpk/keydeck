@@ -131,6 +131,28 @@ def check_template() -> Check:
     return Check("template", "ok", str(base))
 
 
+def check_registry() -> Check:
+    """The decks TeXKey watches. Decks in temporary folders are reported, since test
+    and scratch decks do not belong there."""
+    from .deck import is_temporary, registry, registry_path
+
+    try:
+        decks = registry()
+    except (OSError, RuntimeError) as e:
+        return Check("watched decks", "warn", str(e))
+    temp = [d for d in decks if is_temporary(d)]
+    detail = f"{len(decks)} deck{'' if len(decks) == 1 else 's'} in {registry_path()}"
+    if temp:
+        shown = ", ".join(temp[:3]) + (" and more" if len(temp) > 3 else "")
+        return Check(
+            "watched decks",
+            "warn",
+            f"{detail}, {len(temp)} of them in temporary folders ({shown})",
+            "keydeck forget --temp (or Stop Watching in the TeXKey menu)",
+        )
+    return Check("watched decks", "ok", detail)
+
+
 def check_automation() -> Check:
     if not keynote.is_running():
         return Check(
@@ -152,7 +174,7 @@ def check_automation() -> Check:
 
 def run_checks() -> list[Check]:
     """All checks in display order."""
-    checks = [check_keynote(), *check_latex(), check_git(), check_template()]
+    checks = [check_keynote(), *check_latex(), check_git(), check_template(), check_registry()]
     if sys.platform == "darwin":
         checks.append(check_automation())
     return checks

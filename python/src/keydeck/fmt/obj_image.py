@@ -65,12 +65,32 @@ def encode_mask(v: Any) -> dict:
     return out
 
 
+def _resource_name(payload: dict) -> str | None:
+    res = payload.get("resource") or {}
+    for kind in ("indirect", "base64_encoded"):
+        if isinstance(res.get(kind), dict) and res[kind].get("filename"):
+            return res[kind]["filename"]
+    return None
+
+
+def _equation_of(payload: dict, ctx: DecodeCtx) -> tuple[str, str] | None:
+    """(id, source) when the image is an equation: by its description, or by its file
+    name (latex.eq_file_name) when the description is gone."""
+    if ctx.equation is None:
+        return None
+    desc = payload.get("description")
+    if ctx.identify is not None:
+        return ctx.identify(desc, _resource_name(payload))
+    tag = latex.parse_description(desc)
+    return (tag.id, tag.source) if tag is not None else None
+
+
 def _decode(payload: dict, ctx: DecodeCtx) -> dict:
-    tag = latex.parse_description(payload.get("description"))
+    eq = _equation_of(payload, ctx)
     out: dict[str, Any] = {}
     skip = {"resource", "mask"}
-    if tag is not None and ctx.equation is not None:
-        out["equation"] = tag.id
+    if eq is not None:
+        out["equation"] = eq[0]
         skip.add("description")
     else:
         out["image"] = ctx.media(payload["resource"], "images")
@@ -81,7 +101,7 @@ def _decode(payload: dict, ctx: DecodeCtx) -> dict:
         out["mask"] = decode_mask(payload["mask"])
     out.update(style_out)
     if "equation" in out:
-        hint = ctx.equation(tag.id, tag.source, payload) or {}
+        hint = ctx.equation(eq[0], eq[1], payload) or {}
         if "size" in hint:
             out.pop("width", None)
             out.pop("height", None)

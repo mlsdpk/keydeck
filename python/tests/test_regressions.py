@@ -7,6 +7,7 @@ import subprocess
 import time
 import unicodedata
 import zipfile
+from pathlib import Path
 
 import pytest
 
@@ -26,20 +27,46 @@ from keydeck.equations import EqContext
 
 
 class FakeKeynote:
-    """Records the AppleScript-level calls ops/sync would make."""
+    """A small model of one open Keynote document, standing in for the AppleScript
+    calls ops and sync make. ``selection`` (from selection_of) or ``document`` (from
+    doc_with) seeds it. Records placements (``placed``) and description writes
+    (``descs``)."""
+
+    DOC_ID = "FAKE-DOC-ID"
 
     def __init__(self, monkeypatch, deck, *, selection=None, document=None):
         self.deck = deck
-        self.sel = selection
-        self.doc = document
         self.placed = []
         self.descs = []
         self.saved = 0
+        self.grouped = None
+        self.grouped_images = []  # {"file", "desc"} of images inside groups
+        self.grouped_ok = True  # False: Keynote could not list them all
+        self.selected = None
+        self.current = 1
+        if document is not None:
+            self.slides = [[dict(im) for im in s["images"]] for s in document["slides"]]
+        else:
+            self.slides = [[], [], []]
+        if selection is not None:
+            self.current = selection["slide"]
+            for img in selection["items"]:
+                if img.get("index"):
+                    row = self.slides[selection["slide"] - 1]
+                    while len(row) < img["index"]:
+                        row.append({"x": 0, "y": 0, "w": 10, "h": 10, "desc": "", "file": "x.png"})
+                    row[img["index"] - 1] = dict(img)
+                    self.selected = (selection["slide"], img["index"])
+                else:
+                    self.grouped = dict(img)
+            for t in selection.get("extra", []):
+                self.slides[0].append(dict(t))
         for name in (
             "is_running",
             "is_open",
             "selection",
             "place_image",
+            "replace_equation",
             "set_description",
             "save",
             "read_document",
@@ -48,57 +75,181 @@ class FakeKeynote:
         ):
             monkeypatch.setattr(keynote, name, getattr(self, name))
 
+    # -- model helpers
+    def image(self, slide, index):
+        return self.slides[slide - 1][index - 1]
+
+    @staticmethod
+    def _full(im):
+        return {"rot": 0, "opacity": 100, "locked": False, "desc": "", "file": "", **im}
+
     def is_running(self):
         return True
 
     def is_open(self, path):
         return True
 
-    def selection(self, path):
-        return self.sel
+    def selection(self, path, detail=False):
+        items = []
+        if self.grouped is not None:
+            g = self._full(self.grouped)
+            items.append({**g, "kind": "image", "index": 0, "slide": None})
+        elif self.selected:
+            si, ii = self.selected
+            im = self._full(self.image(si, ii))
+            items.append({**im, "kind": "image", "index": ii, "slide": si})
+        descs = [[latex.normalize(im.get("desc") or "") for im in row] for row in self.slides]
+        return {
+            "doc_id": self.DOC_ID,
+            "document": str(self.deck.key_path),
+            "slide": self.current,
+            "width": 1920,
+            "height": 1080,
+            "items": items,
+            "desc_rows": descs,
+            "file_rows": [[im.get("file") or "" for im in row] for row in self.slides],
+            "tag_rows": [[latex.tag_line(d) for d in row] for row in descs],
+            "tags": [latex.tag_line(d) for row in descs for d in row if latex.tag_line(d)],
+            "grouped": [dict(g) for g in self.grouped_images],
+            "grouped_ok": self.grouped_ok,
+        }
 
-    def place_image(self, path, slide, file, x, y, w, h, description="", replace_index=0, **kw):
+    def _check(self, slide, index, expect_file, expect_tag):
+        row = self.slides[slide - 1]
+        if index < 1 or index > len(row):
+            raise keynote.KeynoteError("changed", 1011)
+        im = row[index - 1]
+        if expect_file is not None and (im.get("file") or "") != expect_file:
+            raise keynote.KeynoteError("changed", 1011)
+        if expect_tag is not None and latex.tag_line(im.get("desc")) != expect_tag:
+            raise keynote.KeynoteError("changed", 1011)
+        return im
+
+    def place_image(
+        self,
+        path,
+        slide,
+        file,
+        x,
+        y,
+        w,
+        h,
+        description="",
+        replace_index=0,
+        rotation=0,
+        opacity=100,
+        locked=False,
+        select=False,
+        *,
+        doc_id=None,
+        expect_file=None,
+        expect_tag=None,
+    ):
+        row = self.slides[slide - 1]
+        if replace_index:
+            self._check(slide, replace_index, expect_file, expect_tag)
+            del row[replace_index - 1]
+        new = {"x": round(x), "y": round(y), "w": round(w), "h": round(h)}
+        row.append({**new, "desc": description, "file": Path(file).name})
         self.placed.append(
             {
                 "slide": slide,
-                "x": x,
-                "y": y,
-                "w": w,
-                "h": h,
+                **new,
                 "desc": description,
                 "replace": replace_index,
+                "file": Path(file).name,
+                "x_exact": x,
+                "y_exact": y,
             }
         )
-        return {
-            "slide": slide,
-            "index": 1,
-            "x": round(x),
-            "y": round(y),
-            "w": round(w),
-            "h": round(h),
-        }
+        if select:
+            self.current, self.selected = slide, (slide, len(row))
+        return {"slide": slide, "index": len(row), **new}
+
+    def replace_equation(
+        self,
+        doc_id,
+        slide,
+        index,
+        expect_file,
+        expect_tag,
+        check_id,
+        pdf,
+        description,
+        w,
+        h,
+        depth,
+        old_width10,
+        old_depth10,
+        select=True,
+    ):
+        if doc_id != self.DOC_ID:
+            raise keynote.KeynoteError("Document is no longer open in Keynote", 1001)
+        if slide < 1 or slide > len(self.slides):
+            raise keynote.KeynoteError("changed", 1011)
+        old = self._check(slide, index, expect_file, expect_tag)
+        if check_id and not self.grouped_ok:
+            raise keynote.KeynoteError("groups", 1013)
+        if check_id:
+            n = 0
+            for row in self.slides:
+                for im in row:
+                    t = latex.tag_line(im.get("desc"))
+                    if t:
+                        n += t == f"texkey:{check_id}" or t.startswith(f"texkey:{check_id} ")
+                    else:  # as the AppleScript: starts with "<id>." and contains ".texkey"
+                        f = im.get("file") or ""
+                        n += f.startswith(check_id + ".") and ".texkey" in f
+            for g in self.grouped_images:  # as the AppleScript's isCopy
+                t, f = latex.tag_line(g.get("desc")), g.get("file") or ""
+                if t:
+                    n += t == f"texkey:{check_id}" or t.startswith(f"texkey:{check_id} ")
+                else:
+                    n += f.startswith(check_id + ".") and ".texkey" in f
+            if n > 1:
+                raise keynote.KeynoteError("duplicate", 1012)
+        if old_width10 > 0:
+            baseline = old["y"] + old["h"] - old_depth10 * (old["w"] / old_width10)
+        else:
+            baseline = old["y"] + old["h"]
+        nx, ny = round(old["x"]), round(baseline - (h - depth))
+        row = self.slides[slide - 1]
+        del row[index - 1]
+        new = {"x": nx, "y": ny, "w": round(w), "h": round(h)}
+        row.append({**new, "desc": description, "file": Path(pdf).name})
+        assert Path(pdf).is_file()
+        self.placed.append(
+            {"slide": slide, **new, "desc": description, "replace": index, "file": Path(pdf).name}
+        )
+        if select:
+            self.current, self.selected = slide, (slide, len(row))
+        return {"slide": slide, "index": len(row), **new}
 
     def set_description(self, path, slide, index, desc):
         self.descs.append((slide, index, desc))
+        self.image(slide, index)["desc"] = desc
 
     def save(self, path):
         self.saved += 1
 
     def read_document(self, path):
-        return self.doc
+        data = doc_with([[self._full(im) for im in row] for row in self.slides])
+        data["grouped"] = [dict(g) for g in self.grouped_images]
+        data["grouped_ok"] = self.grouped_ok
+        return data
 
     def image_at(self, path, slide, index):
-        im = dict(self.doc["slides"][slide - 1]["images"][index - 1])
-        im.update(rot=0, opacity=100, locked=False)
+        im = self._full(self.image(slide, index))
+        im["count"] = len(self.slides[slide - 1])
         return im
 
     def layouts(self, path):
         return {
-            "slides": len(self.doc["slides"]) if self.doc else 3,
+            "slides": len(self.slides),
             "width": 1920,
             "height": 1080,
             "layouts": ["Title"],
-            "skipped": [False] * 3,
+            "skipped": [False] * len(self.slides),
         }
 
 
@@ -148,6 +299,7 @@ def doc_with(images_per_slide):
             }
             for imgs in images_per_slide
         ],
+        "grouped": [],
     }
 
 
@@ -237,7 +389,12 @@ def test_classify(deck, placed_eq):
     assert ctx.classify(tag(FOREIGN)) == "foreign"
     old = latex.EqSource("E=0", 40, "", "display").text()
     ctx.index_add("eq-main", latex.sha8(old))
-    assert ctx.classify(tag(old)) == "stale"
+    assert ctx.classify(tag(old)) == "stale"  # keydeck never wrote this file: a hand edit
+    ctx.mark_written("eq-main", latex.sha8(text))
+    assert ctx.classify(tag(old)) == "reverted"  # an earlier placed version (Undo)
+    ctx.write_text("eq-main", text + "% edited by hand\n")
+    assert ctx.classify(tag(old)) == "stale"  # the hand-edited file wins until refresh
+    ctx.write_text("eq-main", text)
     assert (
         ctx.classify(
             latex.parse_description(latex.make_description("eq-main", old).replace("E=0", "E=1"))
@@ -369,8 +526,8 @@ def test_group_member_is_refused(deck, placed_eq, monkeypatch):
     img = dict(eq_image("eq-main", text), index=0)
     fk = FakeKeynote(monkeypatch, deck, selection=selection_of(deck, img))
     sel = ops.eq_selection(deck)
-    assert sel["kind"] == "other" and "ungroup" in sel["message"]
-    with pytest.raises(KeydeckError, match="ungroup first"):
+    assert sel["kind"] == "other" and "Ungroup it" in sel["message"]
+    with pytest.raises(KeydeckError, match="Ungroup it in Keynote"):
         ops.eq_apply(
             {
                 "deck": str(deck.root),

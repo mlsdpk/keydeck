@@ -264,6 +264,11 @@ def build_keyx(deck: Deck, data: dict, out: Path) -> dict:
     doc.save(out, pre_save_hooks=[validate_document])
     for eq_id, sha in placed_eqs:
         ctx.index_add(eq_id, sha)
+    for eq_id in {e for e, _ in placed_eqs}:
+        text = ctx.read_text(eq_id)
+        if text is not None:
+            ctx.remember(eq_id, text)  # the built version, for Revert to Previous
+            ctx.mark_written(eq_id, latex.sha8(text))  # the slides show the file
     return {"slides": len(built), "skipped": skipped, "equations": [e for e, _ in placed_eqs]}
 
 
@@ -296,7 +301,9 @@ def place_equation(doc, ctx, placed_eqs: list, eq_id: str, obj: dict):
     eq_id = latex.validate_id(eq_id)
     text, src, comp = ctx.ensure(eq_id)
     w, h = comp.placed(float(obj.get("size") or src.size))
-    fname = doc.resources.unique_filename(f"{eq_id}.pdf")
+    # named after the version, as apply names it (latex.eq_file_name): Keynote reports
+    # the first name it saw for identical image data
+    fname = doc.resources.unique_filename(latex.eq_file_name(eq_id, latex.sha8(text)))
     doc.resources[fname] = comp.pdf.read_bytes()
     placed_eqs.append((eq_id, latex.sha8(text)))
     return fname, latex.make_description(eq_id, text), (w, h)

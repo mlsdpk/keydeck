@@ -4,3 +4,7 @@ renders/
 equations/*.aux
 equations/*.log
 .DS_Store
+# keydeck's lock files and half-written files
+*.lock
+.*.tmp
+.*.tmp.pdf

@@ -70,6 +70,7 @@ final class EditorController: NSObject, NSWindowDelegate, NSTextViewDelegate {
     private let wrapWell = WrapColorWell()
     private var applyButton: NSButton!
     private var cancelButton: NSButton!
+    private var revertButton: NSButton!
 
     private static let modes = ["display", "inline", "text"]
     private static let customMarker = "__custom__"
@@ -109,12 +110,8 @@ final class EditorController: NSObject, NSWindowDelegate, NSTextViewDelegate {
         w.minSize = NSSize(width: 560, height: 460)
         w.delegate = self
         w.onCancel = { [weak self] in self?.cancel() }
-        if let id = state.id {
-            w.title = "TeXKey: \(id)" + (state.slide.map { " (slide \($0))" } ?? "")
-        } else {
-            w.title = "TeXKey: New Equation" + (state.slide.map { " (slide \($0))" } ?? "")
-        }
         window = w
+        updateTitle()
 
         let scroll = NSScrollView()
         scroll.hasVerticalScroller = true
@@ -239,7 +236,9 @@ final class EditorController: NSObject, NSWindowDelegate, NSTextViewDelegate {
         applyButton.keyEquivalent = "\r"
         applyButton.keyEquivalentModifierMask = [.command]
         applyButton.toolTip = "Apply (⌘↩)"
-        let buttons = hstack([infoLabel, flexible(), cancelButton, applyButton])
+        revertButton = NSButton(title: "Revert to Previous", target: self, action: #selector(revertClicked(_:)))
+        revertButton.toolTip = "Load the version of this equation from before its last edit; Apply places it"
+        let buttons = hstack([infoLabel, flexible(), revertButton, cancelButton, applyButton])
 
         let stack = NSStackView(views: [scroll, row1, row2, previewBox, scaleLabel, errorLabel, buttons])
         stack.orientation = .vertical
@@ -272,6 +271,14 @@ final class EditorController: NSObject, NSWindowDelegate, NSTextViewDelegate {
         NotificationCenter.default.addObserver(self, selector: #selector(previewResized(_:)),
                                                name: NSView.frameDidChangeNotification, object: pdfView)
         pdfView.postsFrameChangedNotifications = true
+    }
+
+    private func updateTitle() {
+        if let id = state.id {
+            window.title = "TeXKey: \(id)" + (state.slide.map { " (slide \($0))" } ?? "")
+        } else {
+            window.title = "TeXKey: New Equation" + (state.slide.map { " (slide \($0))" } ?? "")
+        }
     }
 
     private func hstack(_ views: [NSView]) -> NSStackView {
@@ -307,8 +314,11 @@ final class EditorController: NSObject, NSWindowDelegate, NSTextViewDelegate {
         else if let doc = state.document { info.append("loose: " + (doc as NSString).lastPathComponent) }
         if state.stale { info.append("source file changed since placement; Apply updates the slide") }
         if state.duplicates > 1 { info.append("id used \(state.duplicates)x; Apply gives this copy a new id") }
+        if let m = state.message { info.append(m) }
         baseInfo = info.joined(separator: "  ·  ")
         infoLabel.stringValue = baseInfo
+        infoLabel.toolTip = baseInfo
+        updateRevertButton()
         schedulePreview(delay: 0)
     }
 
@@ -498,6 +508,63 @@ final class EditorController: NSObject, NSWindowDelegate, NSTextViewDelegate {
     }
 
 
+    private func updateRevertButton() {
+        revertButton.isHidden = state.isNew
+        revertButton.isEnabled = state.previous != nil
+        if state.previous == nil {
+            revertButton.toolTip = "keydeck has no earlier version of this equation in this deck"
+        }
+    }
+
+    @objc private func revertClicked(_ sender: Any?) {
+        // Loads the previous version into the editor; nothing changes in Keynote until
+        // Apply. Body, size, colour and mode change as one undo step (Cmd-Z).
+        guard !applying, !finished else { return }
+        state.body = textView.string
+        if let v = typedSize() { state.size = v }
+        let before = state.fields
+        guard state.loadPrevious() else { return }
+        let after = state.fields
+        state.fields = before
+        setFields(after, undoName: "Revert to Previous")
+        setFooterNote("Loaded the version from before the last edit. Apply to place it, or Cmd-Z to undo.")
+        Log.write("revert: id=\(state.id ?? "?") loaded sha=\(state.previous?.string("sha") ?? "?")")
+    }
+
+    /// Sets every field as one undoable change; undo and redo restore all of them. The
+    /// text goes through the text view, so its own undo stack stays consistent.
+    private func setFields(_ new: EditorState.Fields, undoName: String) {
+        guard new != state.fields else { return }
+        let um = textView.undoManager
+        textView.breakUndoCoalescing()
+        um?.beginUndoGrouping()
+        setSettings(new)
+        let all = NSRange(location: 0, length: (textView.string as NSString).length)
+        if textView.shouldChangeText(in: all, replacementString: new.body) {
+            textView.replaceCharacters(in: all, with: new.body)
+            textView.didChangeText()
+        }
+        state.body = textView.string
+        um?.setActionName(undoName)
+        um?.endUndoGrouping()
+    }
+
+    /// Size, colour and mode, with their own undo (the text has the text view's).
+    private func setSettings(_ f: EditorState.Fields) {
+        let old = state.fields
+        textView.undoManager?.registerUndo(withTarget: self) { target in
+            target.setSettings(old)
+        }
+        state.size = f.size
+        state.color = f.color
+        state.mode = f.mode
+        sizeField.doubleValue = f.size
+        stepper.doubleValue = f.size
+        modeControl.selectedSegment = EditorController.modes.firstIndex(of: f.mode) ?? 0
+        rebuildColorPopup()
+        schedulePreview(delay: 0)
+    }
+
     @objc private func applyClicked(_ sender: Any?) { apply() }
     @objc private func cancelClicked(_ sender: Any?) { cancel() }
 
@@ -522,10 +589,12 @@ final class EditorController: NSObject, NSWindowDelegate, NSTextViewDelegate {
         applying = true
         applyButton.isEnabled = false
         cancelButton.isEnabled = false
+        revertButton.isEnabled = false
         applyButton.title = "Applying…"
         errorLabel.stringValue = ""
         let args = state.applyArgs
         Log.write("apply: id=\(state.id ?? "new") deck=\(state.deck ?? "loose")")
+        let started = Date()
         // No timeout: retrying after a timeout could insert the equation twice, so Apply stays
         // disabled until keydeck answers this seq or serve dies.
         let seq = client.send("apply", args, timeout: nil) { [weak self] resp in
@@ -536,10 +605,18 @@ final class EditorController: NSObject, NSWindowDelegate, NSTextViewDelegate {
             self.applyButton.title = "Apply"
             self.setFooterNote(nil)
             if resp.ok {
-                Log.write("apply: ok id=\(resp.string("id") ?? "?") slide=\(resp.int("slide").map(String.init) ?? "?")")
+                let ms = Int(Date().timeIntervalSince(started) * 1000)
+                Log.write("apply: ok id=\(resp.string("id") ?? "?") slide=\(resp.int("slide").map(String.init) ?? "?") in \(ms) ms")
                 self.finish()
             } else {
-                Log.write("apply: error \(resp.errorMessage)")
+                Log.write(EditorState.applyErrorLog(resp))
+                if (resp["gone"] as? Bool) == true {
+                    // The equation is no longer in the document: keep the edit, and let the
+                    // next Apply place it as a new equation.
+                    self.state.becomeNew()
+                    self.updateTitle()
+                }
+                self.updateRevertButton()
                 self.errorLabel.stringValue = "Apply failed: " + resp.errorMessage
             }
         }

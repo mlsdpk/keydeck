@@ -94,6 +94,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             sub.addItem(item("Show in Finder", #selector(revealDeck(_:)), deck))
             sub.addItem(item("Open deck.key", #selector(openDeck(_:)), deck))
             sub.addItem(item("Sync Now", #selector(syncDeck(_:)), deck))
+            sub.addItem(.separator())
+            sub.addItem(item("Stop Watching", #selector(forgetDeck(_:)), deck))
             deckItem.submenu = sub
             decksMenu.addItem(deckItem)
         }
@@ -123,6 +125,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func syncDeck(_ sender: NSMenuItem) {
         guard let deck = sender.representedObject as? String else { return }
         watcher.sync(deck)
+    }
+
+    @objc private func forgetDeck(_ sender: NSMenuItem) {
+        guard let deck = sender.representedObject as? String else { return }
+        watcher.forget(deck) { [weak self] ok, out in
+            if !ok {
+                self?.showMessage("TeXKey cannot stop watching the deck", out.isEmpty ? deck : out)
+            }
+        }
     }
 
     @objc private func syncAll(_ sender: Any?) { watcher.syncAll() }
@@ -162,8 +173,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             if selection.string("kind") == "other" {
                 self.selectionPending = false
-                self.showMessage("Not a TeXKey equation",
-                                 "Select a single TeXKey equation to edit it, or select nothing to create a new equation.")
+                self.showMessage("Not a TeXKey equation", EditorState.otherMessage(selection))
                 return
             }
             let deck: Any = selection.string("deck") ?? NSNull()

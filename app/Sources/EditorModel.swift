@@ -21,11 +21,16 @@ struct EditorState {
     var size: Double
     var color: String
     var mode: String
-    /// The `target` object from `selection`, passed back unchanged so `apply` can detect
-    /// that the selection changed. Nil means insert a new equation.
+    /// The `target` object from `selection`, passed back unchanged so `apply` finds the
+    /// equation the editor was opened on (or, with `"new": true`, the document a new
+    /// equation goes into). Nil means insert a new equation into the front document.
     var target: Any?
     var stale = false
     var duplicates = 0
+    /// The version placed before the one on the slide ({body, size, color, mode, sha}).
+    var previous: JSON?
+    /// A note from keydeck about this equation, shown in the editor's footer.
+    var message: String?
 
     init(selection s: JSON, palette p: JSON) {
         let defaults = (p["defaults"] as? JSON) ?? [:]
@@ -38,9 +43,67 @@ struct EditorState {
         size = s.double("size") ?? defaults.double("size") ?? 40
         color = s.string("color") ?? defaults.string("color") ?? ""
         mode = s.string("mode") ?? defaults.string("mode") ?? "display"
-        target = isEquation ? s["target"] : nil
+        target = s["target"] is JSON ? s["target"] : nil
         stale = (s["stale"] as? Bool) ?? false
         duplicates = s.int("duplicates") ?? 0
+        previous = isEquation ? s["previous"] as? JSON : nil
+        message = s.string("message")
+    }
+
+    var isNew: Bool { id == nil || ((target as? JSON)?["new"] as? Bool) == true }
+
+    /// The editable fields, for undoing Revert to Previous as one step.
+    struct Fields: Equatable {
+        var body: String
+        var size: Double
+        var color: String
+        var mode: String
+    }
+
+    var fields: Fields {
+        get { Fields(body: body, size: size, color: color, mode: mode) }
+        set { body = newValue.body; size = newValue.size; color = newValue.color; mode = newValue.mode }
+    }
+
+    /// Loads the previous version into the fields. False when there is none.
+    mutating func loadPrevious() -> Bool {
+        guard let p = previous, let b = p.string("body") else { return false }
+        body = b
+        if let v = p.double("size") { size = v }
+        color = p.string("color") ?? color
+        mode = p.string("mode") ?? mode
+        return true
+    }
+
+    /// After apply reported that the equation is gone: the next Apply inserts the edit
+    /// as a new equation into the same document.
+    mutating func becomeNew() {
+        var t: JSON = ["new": true]
+        if let old = target as? JSON {
+            t["doc_id"] = old["doc_id"] ?? NSNull()
+            t["document"] = old["document"] ?? NSNull()
+        }
+        target = t
+        id = nil
+        previous = nil
+    }
+
+    /// What to tell the user when the selection cannot be edited: keydeck's reason when
+    /// it gave one (an equation without a source, an equation inside a group).
+    static func otherMessage(_ s: JSON) -> String {
+        if let m = s.string("message"), !m.isEmpty { return m }
+        return "Select a single TeXKey equation to edit it, or select nothing to create a new equation."
+    }
+
+    /// The log line for a failed apply, with keydeck's detail when it sent one.
+    static func applyErrorLog(_ resp: JSON) -> String {
+        var line = "apply: error \(resp.errorMessage)"
+        if let d = resp["detail"], !(d is NSNull),
+           let data = try? JSONSerialization.data(withJSONObject: ["detail": d], options: [.sortedKeys]),
+           let text = String(data: data, encoding: .utf8) {
+            line += " " + text
+        }
+        return line
     }
 
     static func protocolError(selection s: JSON) -> String? {

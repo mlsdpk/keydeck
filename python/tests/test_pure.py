@@ -63,7 +63,7 @@ def test_config_rejects_bad_values(tmp_path):
         Config.load(p)
 
 
-def test_new_deck_layout(deck, tmp_path):
+def test_new_deck_layout(register_temp, deck, tmp_path):
     root = deck.root
     for name in (
         "keydeck.toml",
@@ -513,7 +513,7 @@ def test_wait_stable_rejects_bad_zip(tmp_path):
 # --- CLI and serve -------------------------------------------------------------------------
 
 
-def test_cli_new_list_palette_preview(tmp_path):
+def test_cli_new_list_palette_preview(register_temp, tmp_path):
     r = run_cli("new", "cli-deck", "--title", "CLI", "--dir", str(tmp_path), "--json")
     assert r.returncode == 0, r.stderr
     root = json.loads(r.stdout)["deck"]

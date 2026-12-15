@@ -15,7 +15,7 @@ from pathlib import Path
 
 from . import deckyaml, keynote, latex
 from .deck import SYNC_MESSAGE, Deck, commit_all, deck_lock
-from .equations import EqContext
+from .equations import EqContext, Ident, descriptions_by_version, identify, versions_on_slides
 
 
 def wait_stable(path: Path, settle: float = 2.0, timeout: float = 60.0) -> bool:
@@ -134,8 +134,8 @@ class ImageExtractor:
                 continue
             m = re.match(r"^(.*)-\d+(\.[^.]+)$", base)
             orig = (m.group(1) + m.group(2)) if m else base
-            if orig in skip or Path(orig).stem in skip:
-                continue
+            if orig in skip or Path(orig).stem in skip or latex.parse_eq_file_name(orig):
+                continue  # theme data or an equation
             self.path_for(orig)
 
 
@@ -200,6 +200,10 @@ def _sync_locked(deck: Deck, commit: bool, settle: float, message: str, warn) ->
             data = keynote.read_document(doc)
             slides_out = []
             index = ctx.index()
+            out["_versions"] = descriptions_by_version(
+                im["desc"] for sl in data["slides"] for im in sl["images"]
+            )
+            out["_shas"] = versions_on_slides(ctx, data, out["_versions"])
             for si, s in enumerate(data["slides"], 1):
                 slides_out.append(_slide_yaml(deck, ctx, ext, doc, si, s, index, out))
             prev = _previous_yaml(deck)
@@ -216,6 +220,8 @@ def _sync_locked(deck: Deck, commit: bool, settle: float, message: str, warn) ->
             ext.extract_unknown(skip)
         out["images_added"] = ext.added
         out.pop("_memo", None)
+        out.pop("_versions", None)
+        out.pop("_shas", None)
     finally:
         ext.close()
     if commit:
@@ -254,9 +260,10 @@ def _slide_yaml(deck, ctx, ext, doc, si, s, index, out) -> dict:
         y["skipped"] = True
     objs = []
     for ii, im in enumerate(s["images"], 1):
-        tag = latex.parse_description(im["desc"])
-        if tag:
-            eq_id = _resolve_equation(ctx, doc, si, ii, tag, index, out)
+        # recognised by description, or by file name when Undo left it without one
+        ident = identify(ctx, im["desc"], im.get("file"), out.get("_versions"))
+        eq_id = _resolve_equation(ctx, doc, si, ii, ident, index, out) if ident else None
+        if eq_id:
             objs.append({"equation": eq_id, "x": _r(im["x"]), "y": _r(im["y"])})
         else:
             fname = im.get("file") or ""
@@ -290,21 +297,34 @@ def _slide_yaml(deck, ctx, ext, doc, si, s, index, out) -> dict:
 
 
 def _resolve_equation(
-    ctx: EqContext, doc: Path, si: int, ii: int, tag: latex.Tag, index: dict, out: dict
-) -> str:
-    """The id to record for an equation image, adopting foreign pastes under a new id."""
+    ctx: EqContext, doc: Path, si: int, ii: int, ident: Ident, index: dict, out: dict
+) -> str | None:
+    """The id to record for an equation image, adopting foreign pastes under a new id.
+    None for a pasted equation whose source keydeck does not have: it is mirrored as a
+    plain image, and the editor says why it cannot open it.
+
+    An image recognised by its file name keeps its missing description: writing it
+    would be a Keynote undo step and would clear the user's Redo. The next apply
+    rewrites it."""
+    tag = ident.tag
     kind = ctx.classify(tag)
     if kind == "missing":
-        source = latex.normalize(tag.source)
+        source = latex.normalize(ident.text or tag.source)
         if source.strip():
             ctx.write_text(tag.id, source)
             out["equations_written"].append(tag.id)
-            if tag.valid:
-                ctx.index_add(tag.id, tag.sha)
+            if tag.valid or ident.text is not None:
+                ctx.index_add(tag.id, latex.sha8(source))
+                ctx.mark_written(tag.id, latex.sha8(source))
         return tag.id
     if kind == "insync":
         ctx.index_add(tag.id, tag.sha)  # no-op when already recorded
         return tag.id
+    if kind == "foreign" and not latex.normalize(ident.text or tag.source).strip():
+        # another deck's equation without its description, whose source this machine
+        # has never seen: never adopt an empty equation, and leave the image untouched
+        out.setdefault("unsourced", []).append({"slide": si, "id": tag.id})
+        return None
     if kind == "foreign":
         # Pasted from another deck with a colliding id: give it a new id (one per
         # (id, sha) in this run) and retag the image. This modifies the document; sync
@@ -318,4 +338,14 @@ def _resolve_equation(
             out["equations_written"].append(new_id)
         out["retagged"].append({"slide": si, "from": tag.id, "to": new_id})
         return new_id
+    if (
+        kind == "reverted"
+        and ident.text is not None
+        and out.get("_shas", {}).get(tag.id) == {tag.sha}
+    ):
+        # Undo in Keynote took an edit back, and every copy shows that earlier version:
+        # deck.key is the source of truth, so the .tex file follows it.
+        ctx.adopt_version(tag.id, ident.text)
+        out["equations_written"].append(tag.id)
+        return tag.id
     return tag.id  # stale (refresh replaces it) or corrupt (the file wins)

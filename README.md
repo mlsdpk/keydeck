@@ -137,8 +137,20 @@ An equation file starts with a header line followed by the LaTeX body.
 
 In TeXKey, the colour buttons wrap the selected LaTeX in `\textcolor{name}{...}`, and the
 colour menu sets the colour of the whole equation.
-An edited equation keeps its left edge and baseline on the slide.
-After editing a `.tex` file directly, run `keydeck eq refresh` to update the slides.
+An edited equation keeps its left edge and baseline on the slide, and its size follows
+the image when it was resized in Keynote.
+Revert to Previous loads the version from before the last edit into the editor, and
+Apply places it.
+Cmd-Z in the editor brings back the text, size, colour and mode it replaced.
+The button is available once an equation has been edited at least once, including
+equations that `keydeck build` or `keydeck import` placed.
+Undo in Keynote takes back an edit in several steps; every step leaves an equation that
+TeXKey can still open, and the next Apply restores its description.
+When Undo brings back an earlier version and no copy shows a later one, the slide wins
+over the version keydeck last wrote to the `.tex` file.
+The editor shows that version, and sync and `keydeck eq refresh` make it the deck's source.
+A `.tex` file edited directly (by hand, by Claude, or by a git checkout, also back to an
+earlier version) wins over the slide until you run `keydeck eq refresh`, which places it.
 
 ## Commands
 
@@ -151,6 +163,8 @@ After editing a `.tex` file directly, run `keydeck eq refresh` to update the sli
 | `keydeck render [--slides 1,3-5]` | Export slide previews as PNG |
 | `keydeck status` | Summarize the deck, its layouts and its equations |
 | `keydeck list` | List the decks that TeXKey watches |
+| `keydeck watch DIR` / `keydeck forget DIR` | Add a deck to, or remove it from, the decks TeXKey watches |
+| `keydeck forget --temp` / `--missing` | Stop watching decks in temporary folders, or decks whose folder is gone |
 | `keydeck slide add\|set\|move\|delete` | Edit slides in the open deck |
 | `keydeck image add PATH --slide N` | Place an image |
 | `keydeck eq new\|set\|refresh\|list` | Create and update equations |

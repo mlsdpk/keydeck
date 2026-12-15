@@ -19,7 +19,16 @@ from typing import Any
 import yaml
 
 from . import deckyaml, latex
-from .deck import CONFIG_NAME, Deck, KeydeckError, git_run, new_deck, register, unregister
+from .deck import (
+    CONFIG_NAME,
+    Deck,
+    KeydeckError,
+    git_run,
+    new_deck,
+    register,
+    registry_lock,
+)
+from .equations import EqContext, identify
 
 
 class ImportError_(KeydeckError):
@@ -132,7 +141,16 @@ def decode_document(src: Path, *, warn=None) -> dict:
             warn(f"equation {eq_id} has two different sources; keeping the first")
         return _eq_size_hint(pdf, text, payload)
 
-    ctx = DecodeCtx(index=index, media=media.add, equation=equation)
+    known = EqContext.loose()  # versions placed on this machine (the sha store)
+
+    def identify_eq(desc: str | None, file: str | None) -> tuple[str, str] | None:
+        ident = identify(known, desc, file)
+        if ident is None:
+            return None
+        text = ident.text if ident.text is not None else ident.tag.source
+        return ident.id, text
+
+    ctx = DecodeCtx(index=index, media=media.add, equation=equation, identify=identify_eq)
     layouts = {lay.identifier: lay for lay in theme.slide_layouts if lay.identifier}
     names = {lay.name: lay for lay in theme.slide_layouts}
     unsupported: list[tuple[int, str]] = []
@@ -230,10 +248,12 @@ def _write_deck_files(deck, r: dict, yaml_text: str) -> dict:
         p = deck.root / path
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_bytes(data)
+    ectx = EqContext.for_deck(deck)
     for eq_id, eq in r["equations"].items():
         (deck.eq_dir / f"{eq_id}.tex").write_text(eq["tex"])
         if eq["pdf"]:
             (deck.eq_dir / f"{eq_id}.pdf").write_bytes(eq["pdf"])
+        ectx.remember(eq_id, eq["tex"])  # the first version, for Revert to Previous
     for sub in ("equations", "images"):
         keep = deck.root / sub / ".gitkeep"
         if keep.exists() and len(list((deck.root / sub).iterdir())) > 1:
@@ -302,14 +322,16 @@ def import_keyx(
     if tmp.exists():
         shutil.rmtree(tmp)
     try:
-        deck, _ = new_deck(tmp.name, title or name, parent, git=False)
-        unregister(tmp)
+        deck, _ = new_deck(tmp.name, title or name, parent, git=False, watch=False)
         binfo = _write_deck_files(deck, r, out)
         old = None
-        if root.exists():
-            old = parent / f".{name}.replaced-{os.getpid()}"
-            root.rename(old)
-        tmp.rename(root)
+        # Under the registry lock: no other keydeck process prunes the deck while its
+        # folder is briefly missing.
+        with registry_lock():
+            if root.exists():
+                old = parent / f".{name}.replaced-{os.getpid()}"
+                root.rename(old)
+            tmp.rename(root)
     except BaseException:
         shutil.rmtree(tmp, ignore_errors=True)
         raise
