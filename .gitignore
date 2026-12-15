@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.pyc
+.build/
+.swiftpm/
+*.egg-info/
+.pytest_cache/
+app/build/
+.DS_Store

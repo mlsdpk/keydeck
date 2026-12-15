@@ -1,0 +1,6 @@
+renders/
+.keydeck/*
+!.keydeck/base.keyx
+equations/*.aux
+equations/*.log
+.DS_Store

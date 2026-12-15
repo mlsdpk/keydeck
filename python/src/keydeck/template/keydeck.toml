@@ -1,0 +1,22 @@
+[deck]
+title = "{{title}}"
+theme = "White"              # informational; the theme comes from base
+base = ".keydeck/base.keyx"  # .keyx exported from Keynote 16 (File > Export To >
+                             # Keynote Interchange); its slides are dropped on build
+width = 1920
+height = 1080
+
+[equations]
+size = 40                    # Keynote points (matches 40 pt text)
+color = ""                   # palette name, #RRGGBB, or "" for default
+mode = "display"             # display | inline | text
+engine = "pdflatex"          # pdflatex | lualatex | xelatex
+
+[palette]
+accent = "#1F6FB2"
+highlight = "#C0392B"
+muted = "#7F8C8D"
+
+[sync]
+track_key = true             # commit deck.key on each sync
+max_key_mb = 50              # do not stage deck.key above this size

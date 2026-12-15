@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: python
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Install LaTeX
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends texlive-latex-recommended texlive-latex-extra texlive-fonts-recommended
+      - run: uv sync
+      - run: uv run ruff check
+      - run: uv run ruff format --check
+      - run: uv run pytest -m "not keynote"
+
+  app:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build TeXKey
+        run: app/scripts/build.sh --prefix "$RUNNER_TEMP" --skip-sign
+      - name: Self-test
+        run: TEXKEY_KEYDECK="$PWD/app/tests/fake-keydeck.py" "$RUNNER_TEMP/TeXKey.app/Contents/MacOS/TeXKey" --selftest

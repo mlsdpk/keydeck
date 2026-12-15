@@ -1,0 +1,13 @@
+version: 1
+source: build
+slides:
+  - layout: Title
+    title: "{{title}}"
+    subtitle: "Speaker, {{date}}"
+  - layout: Title & Bullets
+    title: "Outline"
+    body:
+      - First point
+      - - a sub point
+      - Second point
+    notes: "Presenter notes go here."
